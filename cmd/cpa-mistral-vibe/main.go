@@ -59,6 +59,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"unsafe"
 )
@@ -119,7 +120,7 @@ type lifecycleRequest struct {
 	SchemaVersion uint32 `json:"schema_version"`
 }
 
-const maxSupportedSchema uint32 = 3
+const maxSupportedSchema uint32 = 6
 
 func negotiateSchema(host uint32) uint32 {
 	if host == 0 {
@@ -190,11 +191,14 @@ func handleMethod(method string, request []byte) []byte {
 	case "request.normalize":
 		return handleRequestNormalize(request)
 
-	// --- management page intentionally hidden: the Vibe Code / API allowance
-	//     now appears in the native Quota Management page via quota_provider,
-	//     so no separate sidebar menu is registered. ---
+	// --- management routes: expose Mistral OCR under /v0/management/mistral/ocr
+	//     while keeping sidebar resources empty (Vibe Code / API allowance lives
+	//     in the native Quota Management page via quota_provider). ---
 	case "management.register":
-		return mustOK(map[string]any{"resources": []map[string]string{}})
+		return mustOK(map[string]any{
+			"routes":    managementRoutes(),
+			"resources": []map[string]string{},
+		})
 	case "management.handle":
 		return handleManagement(request)
 	default:
@@ -232,12 +236,15 @@ func registrationJSON(schemaVersion uint32) []byte {
 }
 
 func handleManagement(request []byte) []byte {
-	var req struct {
-		Method string `json:"Method"`
-		Path   string `json:"Path"`
-		Body   []byte `json:"Body"`
-	}
+	var req managementReq
 	_ = json.Unmarshal(request, &req)
+
+	switch {
+	case strings.EqualFold(req.Method, http.MethodPost) && managementPathMatches(req.Path, ocrRoutePath):
+		return handleOCRProxy(req)
+	case strings.EqualFold(req.Method, http.MethodGet) && managementPathMatches(req.Path, ocrModelsPath):
+		return handleOCRModels(req)
+	}
 
 	html := renderPage()
 	return mustOK(map[string]any{
@@ -290,7 +297,7 @@ func writeResponse(response *C.cliproxy_buffer, raw []byte) {
 	response.len = C.size_t(len(raw))
 }
 
-// callHost is kept for completeness; this plugin uses direct net/http instead.
+// callHost invokes a CLIProxyAPI host callback (e.g. host.auth.list / host.auth.get).
 func callHost(method string, payload any) (json.RawMessage, error) {
 	rawPayload, err := json.Marshal(payload)
 	if err != nil {
