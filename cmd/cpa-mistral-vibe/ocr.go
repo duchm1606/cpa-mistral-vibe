@@ -136,9 +136,11 @@ func handleOCRModels(req managementReq) []byte {
 	})
 }
 
-// prepareOCRBody validates the JSON object payload and defaults "model" to
-// defaultOCRModel when omitted, null, or blank, preserving number literals
-// verbatim and rejecting non-string model values.
+// prepareOCRBody validates the JSON object payload, defaults "model" to
+// defaultOCRModel when omitted, null, or blank, and merges the Vibe telemetry
+// metadata block so Mistral bills vibe_budget instead of api_budget (which
+// otherwise fails with 402 / 2303 once api_budget is exhausted). Number
+// literals are preserved verbatim and non-string model values are rejected.
 func prepareOCRBody(raw []byte) ([]byte, string) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, "request body is required"
@@ -152,30 +154,36 @@ func prepareOCRBody(raw []byte) ([]byte, string) {
 	if doc == nil || dec.Decode(&struct{}{}) != io.EOF {
 		return nil, "request body must be a single JSON object"
 	}
-	needsDefault := false
 	modelVal, hasModel := doc["model"]
 	if !hasModel || modelVal == nil {
-		needsDefault = true
+		doc["model"] = defaultOCRModel
 	} else {
 		modelStr, ok := modelVal.(string)
 		if !ok {
 			return nil, "model must be a string"
 		}
 		if strings.TrimSpace(modelStr) == "" {
-			needsDefault = true
+			doc["model"] = defaultOCRModel
 		}
 	}
-	if needsDefault {
-		doc["model"] = defaultOCRModel
-		var buf bytes.Buffer
-		enc := json.NewEncoder(&buf)
-		enc.SetEscapeHTML(false)
-		if err := enc.Encode(doc); err != nil {
-			return nil, "failed to encode OCR request body"
-		}
-		return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), ""
+	// Inject Vibe telemetry metadata so /v1/ocr bills vibe_budget instead of
+	// api_budget (402 / 2303 once api_budget is exhausted). Client-supplied
+	// metadata keys are preserved, while billing routing keys always win.
+	meta, _ := doc["metadata"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+		doc["metadata"] = meta
 	}
-	return raw, ""
+	for k, v := range vibeMetadata() {
+		meta[k] = v
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(doc); err != nil {
+		return nil, "failed to encode OCR request body"
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), ""
 }
 
 func isOCRModelID(id string) bool {
