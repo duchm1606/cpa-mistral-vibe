@@ -27,6 +27,13 @@ type pluginConfig struct {
 	StripExcessImages bool
 	// MaxImages is the most images a request may carry when the cap is on.
 	MaxImages int
+	// OCRListenAddr optionally starts an HTTP gateway exposing POST /v1/ocr and
+	// GET /v1/ocr/models directly on the plugin (e.g. ":8317"). Off by default.
+	OCRListenAddr string
+	// OCRProxyUpstream optionally reverse-proxies all non-OCR requests to CPA's
+	// internal server (e.g. "http://127.0.0.1:8318") and delegates API-key auth
+	// for /v1/ocr to it.
+	OCRProxyUpstream string
 }
 
 // defaultMaxImages is Mistral's limit, measured 2026-11-19 on
@@ -75,6 +82,14 @@ func parseConfig(configYAML []byte) pluginConfig {
 		case strings.HasPrefix(trimmed, "max-images:"):
 			if n, err := strconv.Atoi(scalarValue(trimmed[len("max-images:"):])); err == nil && n > 0 {
 				c.MaxImages = n
+			}
+		case strings.HasPrefix(trimmed, "ocr-listen-addr:"):
+			if v := scalarValue(trimmed[len("ocr-listen-addr:"):]); v != "" {
+				c.OCRListenAddr = v
+			}
+		case strings.HasPrefix(trimmed, "ocr-proxy-upstream:"):
+			if v := scalarValue(trimmed[len("ocr-proxy-upstream:"):]); v != "" {
+				c.OCRProxyUpstream = v
 			}
 		}
 	}

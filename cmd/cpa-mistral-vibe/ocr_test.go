@@ -104,7 +104,7 @@ func TestOCRProxyForwardsRequestAndPreservesResponse(t *testing.T) {
 		storeConfig(oldState)
 	})
 
-	reqBody := []byte(`{"model":"mistral-ocr-2512","document":{"type":"document_url","document_url":"https://example.com/a.pdf"},"image_min_size":100}`)
+	reqBody := []byte(`{"model":"mistral-ocr-2512","document":{"type":"document_url","document_url":"https://example.com/a.pdf"},"image_min_size":100,"metadata":{"custom":"keep"}}`)
 	env := callManagement(t, http.MethodPost, "/v0/management/mistral/ocr", nil, reqBody)
 
 	if env.Result.StatusCode != http.StatusOK {
@@ -116,8 +116,16 @@ func TestOCRProxyForwardsRequestAndPreservesResponse(t *testing.T) {
 	if gotAuth != "Bearer mstrl_ocr_test" {
 		t.Errorf("Authorization = %q, want Bearer mstrl_ocr_test", gotAuth)
 	}
-	if string(gotBody) != string(reqBody) {
-		t.Errorf("upstream body = %s, want %s", gotBody, reqBody)
+	var sent map[string]any
+	if err := json.Unmarshal(gotBody, &sent); err != nil {
+		t.Fatalf("decode upstream body: %v (%s)", err, gotBody)
+	}
+	if sent["model"] != "mistral-ocr-2512" {
+		t.Errorf("model = %v, want mistral-ocr-2512", sent["model"])
+	}
+	meta, _ := sent["metadata"].(map[string]any)
+	if meta == nil || meta["call_source"] != "vibe_code" || meta["client_name"] != "vibe_programmatic" || meta["custom"] != "keep" {
+		t.Errorf("unexpected metadata in upstream body: %#v", meta)
 	}
 	if !strings.Contains(string(env.Result.Body), "# Hello <world> & friends") {
 		t.Errorf("response body altered: %s", env.Result.Body)

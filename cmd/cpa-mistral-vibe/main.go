@@ -113,7 +113,9 @@ func cliproxyPluginFree(ptr unsafe.Pointer, length C.size_t) {
 }
 
 //export cliproxyPluginShutdown
-func cliproxyPluginShutdown() {}
+func cliproxyPluginShutdown() {
+	stopOCRGateway()
+}
 
 type lifecycleRequest struct {
 	ConfigYAML    []byte `json:"config_yaml"`
@@ -139,8 +141,13 @@ func handleMethod(method string, request []byte) []byte {
 	case "plugin.register", "plugin.reconfigure":
 		var life lifecycleRequest
 		_ = json.Unmarshal(request, &life)
-		storeConfig(parseConfig(life.ConfigYAML))
+		cfg := parseConfig(life.ConfigYAML)
+		storeConfig(cfg)
+		reconcileOCRGateway(cfg)
 		return registrationJSON(negotiateSchema(life.SchemaVersion))
+	case "plugin.quiesce", "plugin.shutdown":
+		stopOCRGateway()
+		return mustOK(map[string]any{})
 
 	// --- auth provider (Vibe OAuth login + credential parsing) ---
 	case "auth.identifier":
@@ -220,6 +227,8 @@ func registrationJSON(schemaVersion uint32) []byte {
 				{"Name": "config-path", "Type": "string", "Description": "Path to the CPA config file to read the Mistral key from. Default /app/config.yaml."},
 				{"Name": "strip-excess-images", "Type": "boolean", "Description": "Replace the oldest images with a text note when a request carries more than max-images. Off by default."},
 				{"Name": "max-images", "Type": "integer", "Description": "Image limit used by strip-excess-images. Default 20 (Mistral's limit)."},
+				{"Name": "ocr-listen-addr", "Type": "string", "Description": "Optional listen address (e.g. :8317) to expose client-facing POST /v1/ocr and GET /v1/ocr/models. Off by default."},
+				{"Name": "ocr-proxy-upstream", "Type": "string", "Description": "Optional CPA upstream URL (e.g. http://127.0.0.1:8318) used by the OCR gateway to authenticate /v1/ocr and reverse-proxy all other routes."},
 			},
 		},
 		"capabilities": map[string]any{

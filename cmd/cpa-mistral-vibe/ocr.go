@@ -63,20 +63,28 @@ func managementPathMatches(path, suffix string) bool {
 }
 
 func handleOCRProxy(req managementReq) []byte {
-	payload, errMsg := prepareOCRBody(req.Body)
+	status, contentType, body := executeOCRProxy(req.Body, strings.TrimSpace(req.Query.Get("auth_id")))
+	return mustOK(map[string]any{
+		"StatusCode": status,
+		"Headers":    map[string][]string{"content-type": {contentType}},
+		"Body":       body,
+	})
+}
+
+func executeOCRProxy(rawBody []byte, authID string) (int, string, []byte) {
+	payload, errMsg := prepareOCRBody(rawBody)
 	if errMsg != "" {
-		return managementJSONError(http.StatusBadRequest, "invalid_request", errMsg)
+		return http.StatusBadRequest, "application/json; charset=utf-8", marshalErrorJSON("invalid_request", errMsg)
 	}
 
-	authID := strings.TrimSpace(req.Query.Get("auth_id"))
 	key, status, errMsg := resolveOCRKey(authID)
 	if errMsg != "" {
-		return managementJSONError(status, "credential_error", errMsg)
+		return status, "application/json; charset=utf-8", marshalErrorJSON("credential_error", errMsg)
 	}
 
 	upstreamReq, err := http.NewRequest(http.MethodPost, mistralBase+"/v1/ocr", bytes.NewReader(payload))
 	if err != nil {
-		return managementJSONError(http.StatusInternalServerError, "request_build_failed", err.Error())
+		return http.StatusInternalServerError, "application/json; charset=utf-8", marshalErrorJSON("request_build_failed", err.Error())
 	}
 	upstreamReq.Header.Set("Authorization", "Bearer "+key)
 	upstreamReq.Header.Set("Content-Type", "application/json")
@@ -85,34 +93,38 @@ func handleOCRProxy(req managementReq) []byte {
 
 	resp, err := ocrHTTPClient.Do(upstreamReq)
 	if err != nil {
-		return managementJSONError(http.StatusBadGateway, "upstream_error", fmt.Sprintf("Mistral OCR request failed: %v", err))
+		return http.StatusBadGateway, "application/json; charset=utf-8", marshalErrorJSON("upstream_error", fmt.Sprintf("Mistral OCR request failed: %v", err))
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxOCRRespBytes+1))
 	if err != nil {
-		return managementJSONError(http.StatusBadGateway, "upstream_read_error", fmt.Sprintf("reading Mistral OCR response: %v", err))
+		return http.StatusBadGateway, "application/json; charset=utf-8", marshalErrorJSON("upstream_read_error", fmt.Sprintf("reading Mistral OCR response: %v", err))
 	}
 	if int64(len(respBody)) > maxOCRRespBytes {
-		return managementJSONError(http.StatusBadGateway, "response_too_large", fmt.Sprintf("Mistral OCR response exceeded %d bytes", maxOCRRespBytes))
+		return http.StatusBadGateway, "application/json; charset=utf-8", marshalErrorJSON("response_too_large", fmt.Sprintf("Mistral OCR response exceeded %d bytes", maxOCRRespBytes))
 	}
 
 	contentType := resp.Header.Get("Content-Type")
 	if contentType == "" {
 		contentType = "application/json; charset=utf-8"
 	}
-	return mustOK(map[string]any{
-		"StatusCode": resp.StatusCode,
-		"Headers":    map[string][]string{"content-type": {contentType}},
-		"Body":       respBody,
-	})
+	return resp.StatusCode, contentType, respBody
 }
 
 func handleOCRModels(req managementReq) []byte {
-	authID := strings.TrimSpace(req.Query.Get("auth_id"))
+	status, contentType, body := executeOCRModels(strings.TrimSpace(req.Query.Get("auth_id")))
+	return mustOK(map[string]any{
+		"StatusCode": status,
+		"Headers":    map[string][]string{"content-type": {contentType}},
+		"Body":       body,
+	})
+}
+
+func executeOCRModels(authID string) (int, string, []byte) {
 	key, status, errMsg := resolveOCRKey(authID)
 	if errMsg != "" && authID != "" {
-		return managementJSONError(status, "credential_error", errMsg)
+		return status, "application/json; charset=utf-8", marshalErrorJSON("credential_error", errMsg)
 	}
 
 	models := discoverOCRModels(key)
@@ -129,16 +141,13 @@ func handleOCRModels(req managementReq) []byte {
 		"object": "list",
 		"data":   out,
 	})
-	return mustOK(map[string]any{
-		"StatusCode": http.StatusOK,
-		"Headers":    map[string][]string{"content-type": {"application/json; charset=utf-8"}},
-		"Body":       body,
-	})
+	return http.StatusOK, "application/json; charset=utf-8", body
 }
 
-// prepareOCRBody validates the JSON object payload and defaults "model" to
-// defaultOCRModel when omitted, null, or blank, preserving number literals
-// verbatim and rejecting non-string model values.
+// prepareOCRBody validates the JSON object payload, defaults "model" to
+// defaultOCRModel when omitted/null/blank (rejecting non-string values), and
+// injects the Vibe telemetry metadata block so Mistral bills vibe_budget
+// instead of api_budget. Number literals and URL characters are preserved.
 func prepareOCRBody(raw []byte) ([]byte, string) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, "request body is required"
@@ -152,30 +161,35 @@ func prepareOCRBody(raw []byte) ([]byte, string) {
 	if doc == nil || dec.Decode(&struct{}{}) != io.EOF {
 		return nil, "request body must be a single JSON object"
 	}
-	needsDefault := false
 	modelVal, hasModel := doc["model"]
 	if !hasModel || modelVal == nil {
-		needsDefault = true
+		doc["model"] = defaultOCRModel
 	} else {
 		modelStr, ok := modelVal.(string)
 		if !ok {
 			return nil, "model must be a string"
 		}
 		if strings.TrimSpace(modelStr) == "" {
-			needsDefault = true
+			doc["model"] = defaultOCRModel
 		}
 	}
-	if needsDefault {
-		doc["model"] = defaultOCRModel
-		var buf bytes.Buffer
-		enc := json.NewEncoder(&buf)
-		enc.SetEscapeHTML(false)
-		if err := enc.Encode(doc); err != nil {
-			return nil, "failed to encode OCR request body"
-		}
-		return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), ""
+
+	meta, _ := doc["metadata"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+		doc["metadata"] = meta
 	}
-	return raw, ""
+	for k, v := range vibeMetadata() {
+		meta[k] = v
+	}
+
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(doc); err != nil {
+		return nil, "failed to encode OCR request body"
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), ""
 }
 
 func isOCRModelID(id string) bool {
@@ -379,16 +393,20 @@ func isMistralAuthEntry(e hostAuthEntry) bool {
 	return strings.HasPrefix(strings.ToLower(e.Name), "mistral-")
 }
 
-func managementJSONError(status int, errType, message string) []byte {
+func marshalErrorJSON(errType, message string) []byte {
 	body, _ := json.Marshal(map[string]any{
 		"error": map[string]string{
 			"type":    errType,
 			"message": message,
 		},
 	})
+	return body
+}
+
+func managementJSONError(status int, errType, message string) []byte {
 	return mustOK(map[string]any{
 		"StatusCode": status,
 		"Headers":    map[string][]string{"content-type": {"application/json; charset=utf-8"}},
-		"Body":       body,
+		"Body":       marshalErrorJSON(errType, message),
 	})
 }

@@ -62,6 +62,8 @@ config block above. Tagged releases (`vX.Y.Z`) build `linux/amd64` and
 | `config-path` | Optional. Path to the CPA config file the plugin may read a key from. Default `/app/config.yaml`. |
 | `strip-excess-images` | Optional, default `false`. Cap the images sent to Mistral per request (see [Image cap](#image-cap)). |
 | `max-images` | Optional, default `20`. The cap used by `strip-excess-images`. |
+| `ocr-listen-addr` | Optional, default empty (off). Listen address (e.g. `:8317`) for the plugin's client-facing `/v1/ocr` gateway. |
+| `ocr-proxy-upstream` | Optional. CPA upstream URL (e.g. `http://127.0.0.1:8318`) used by the OCR gateway to authenticate `/v1/ocr` via CPA API keys and reverse-proxy all other routes. |
 
 The provider key is `mistral`; credentials are `mistral-*.json` auth files.
 
@@ -137,35 +139,50 @@ Trade-offs of turning it on:
 ## OCR
 
 CLIProxyAPI does not expose a native `/v1/ocr` endpoint, so the plugin exposes
-Mistral's Document OCR API through its Management API routes (authenticated with
-your CPA management key):
+Mistral's Document OCR API in two ways:
 
-- `POST /v0/management/mistral/ocr` — proxies the request body to Mistral's
-  `POST /v1/ocr` using an enabled signed-in Mistral credential (falling back to
-  configured `api-key` only when no host Mistral credentials are registered). If
-  `model` is omitted or blank, it defaults to `mistral-ocr-latest`. Responses
-  are capped at 64 MiB with a 120s timeout; oversized responses return `502`.
-- `GET /v0/management/mistral/ocr/models` — lists OCR models discovered from
-  Mistral's `/v1/models` (falling back to `mistral-ocr-latest`).
+1. **Management API routes** (always on, authenticated with your CPA management key):
+   - `POST /v0/management/mistral/ocr` — proxies the request body to Mistral's
+     `POST /v1/ocr` using an enabled signed-in Mistral credential (falling back to
+     configured `api-key` only when no host Mistral credentials are registered).
+   - `GET /v0/management/mistral/ocr/models` — lists OCR models discovered from
+     Mistral's `/v1/models` (falling back to `mistral-ocr-latest`).
 
-Both endpoints accept an optional `?auth_id=<id>` query parameter to select a
-specific enabled Mistral credential when multiple accounts are connected
-(disabled or unavailable credentials are rejected with `503`).
+2. **Client-facing `/v1/ocr` gateway** (optional, off by default, authenticated
+   with standard CPA client API keys):
+   - Move CPA's `server.port` to an internal port (e.g. `8318`) and set:
+     ```yaml
+     plugins:
+       configs:
+         cpa-mistral-vibe:
+           enabled: true
+           ocr-listen-addr: ":8317"
+           ocr-proxy-upstream: "http://127.0.0.1:8318"
+     ```
+   - `POST /v1/ocr` and `GET /v1/ocr/models` authenticate client API keys against
+     CPA (`GET /v1/models`), inject Vibe telemetry `metadata`, and proxy to
+     Mistral; every other route (`/v1/chat/completions`, `/v1/responses`,
+     `/management.html`, WebSockets, SSE) passes through transparently to CPA.
 
-> **Note:** OCR requests are sent directly to `/v1/ocr` without chat Vibe
-> telemetry `metadata`, and bypass CPA's proxy/request-log pipeline. Depending
-> on your Mistral plan, `/v1/ocr` may draw from `api_budget` rather than
-> `vibe_budget`.
+For both modes:
+- If `model` is omitted or blank, it defaults to `mistral-ocr-latest`.
+- The Vibe telemetry `metadata` block (`call_source: "vibe_code"`, …) is
+  automatically merged into OCR payloads so Mistral bills your **Vibe Code**
+  allowance (client-supplied extra `metadata` keys are preserved).
+- Responses are capped at 64 MiB with a 120s timeout; oversized responses return `502`.
+- Both endpoints accept an optional `?auth_id=<id>` query parameter to select a
+  specific enabled Mistral credential when multiple accounts are connected
+  (disabled or unavailable credentials are rejected with `503`).
 
 ```bash
-curl -X POST http://localhost:8317/v0/management/mistral/ocr \
-  -H "Authorization: Bearer <your-management-key>" \
+curl -X POST http://localhost:8317/v1/ocr \
+  -H "Authorization: Bearer <your-cpa-api-key>" \
   -H "Content-Type: application/json" \
   -d '{
     "model": "mistral-ocr-latest",
     "document": {
-      "type": "document_url",
-      "document_url": "https://arxiv.org/pdf/2201.04234"
+      "type": "image_url",
+      "image_url": "https://example.com/scan.png"
     }
   }'
 ```
