@@ -59,6 +59,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"unsafe"
 )
@@ -239,9 +240,9 @@ func handleManagement(request []byte) []byte {
 	_ = json.Unmarshal(request, &req)
 
 	switch {
-	case req.Method == http.MethodPost && managementPathMatches(req.Path, ocrRoutePath):
+	case strings.EqualFold(req.Method, http.MethodPost) && managementPathMatches(req.Path, ocrRoutePath):
 		return handleOCRProxy(req)
-	case req.Method == http.MethodGet && managementPathMatches(req.Path, ocrModelsPath):
+	case strings.EqualFold(req.Method, http.MethodGet) && managementPathMatches(req.Path, ocrModelsPath):
 		return handleOCRModels(req)
 	}
 
@@ -296,7 +297,7 @@ func writeResponse(response *C.cliproxy_buffer, raw []byte) {
 	response.len = C.size_t(len(raw))
 }
 
-// callHost is kept for completeness; this plugin uses direct net/http instead.
+// callHost invokes a CLIProxyAPI host callback (e.g. host.auth.list / host.auth.get).
 func callHost(method string, payload any) (json.RawMessage, error) {
 	rawPayload, err := json.Marshal(payload)
 	if err != nil {

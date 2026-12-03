@@ -141,13 +141,21 @@ Mistral's Document OCR API through its Management API routes (authenticated with
 your CPA management key):
 
 - `POST /v0/management/mistral/ocr` — proxies the request body to Mistral's
-  `POST /v1/ocr` using your signed-in Mistral credential (or configured
-  `api-key`). If `model` is omitted, it defaults to `mistral-ocr-latest`.
+  `POST /v1/ocr` using an enabled signed-in Mistral credential (falling back to
+  configured `api-key` only when no host Mistral credentials are registered). If
+  `model` is omitted or blank, it defaults to `mistral-ocr-latest`. Responses
+  are capped at 64 MiB with a 120s timeout; oversized responses return `502`.
 - `GET /v0/management/mistral/ocr/models` — lists OCR models discovered from
   Mistral's `/v1/models` (falling back to `mistral-ocr-latest`).
 
 Both endpoints accept an optional `?auth_id=<id>` query parameter to select a
-specific Mistral credential when multiple accounts are connected.
+specific enabled Mistral credential when multiple accounts are connected
+(disabled or unavailable credentials are rejected with `503`).
+
+> **Note:** OCR requests are sent directly to `/v1/ocr` without chat Vibe
+> telemetry `metadata`, and bypass CPA's proxy/request-log pipeline. Depending
+> on your Mistral plan, `/v1/ocr` may draw from `api_budget` rather than
+> `vibe_budget`.
 
 ```bash
 curl -X POST http://localhost:8317/v0/management/mistral/ocr \
