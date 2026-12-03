@@ -134,6 +134,34 @@ Trade-offs of turning it on:
   image onward, so that one request gets fewer cache hits. The requests after
   it are cached normally again until the next block.
 
+## OCR
+
+CLIProxyAPI does not expose a native `/v1/ocr` endpoint, so the plugin exposes
+Mistral's Document OCR API through its Management API routes (authenticated with
+your CPA management key):
+
+- `POST /v0/management/mistral/ocr` — proxies the request body to Mistral's
+  `POST /v1/ocr` using your signed-in Mistral credential (or configured
+  `api-key`). If `model` is omitted, it defaults to `mistral-ocr-latest`.
+- `GET /v0/management/mistral/ocr/models` — lists OCR models discovered from
+  Mistral's `/v1/models` (falling back to `mistral-ocr-latest`).
+
+Both endpoints accept an optional `?auth_id=<id>` query parameter to select a
+specific Mistral credential when multiple accounts are connected.
+
+```bash
+curl -X POST http://localhost:8317/v0/management/mistral/ocr \
+  -H "Authorization: Bearer <your-management-key>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "mistral-ocr-latest",
+    "document": {
+      "type": "document_url",
+      "document_url": "https://arxiv.org/pdf/2201.04234"
+    }
+  }'
+```
+
 ## Caveats
 
 - Quota reads use Mistral's **internal** `/v1/billing/budget` endpoint, which is
